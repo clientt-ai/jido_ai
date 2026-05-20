@@ -581,8 +581,18 @@ defmodule Jido.AI.Reasoning.ChainOfThought.Strategy do
   end
 
   defp merge_usage(existing, incoming) do
-    Map.merge(existing || %{}, incoming || %{}, fn _k, left, right -> (left || 0) + (right || 0) end)
+    Map.merge(existing || %{}, incoming || %{}, fn _k, left, right -> merge_usage_value(left, right) end)
   end
+
+  # A usage map is no longer flat-numeric: ReqLLM (>= ~1.10) nests a
+  # structured `:cost` map under `:usage`. Adding two such values with
+  # `+` raises `ArithmeticError`. Sum numbers, recurse into nested maps,
+  # and pass a value through when the other side is nil / non-numeric.
+  defp merge_usage_value(left, right) when is_number(left) and is_number(right), do: left + right
+  defp merge_usage_value(left, right) when is_map(left) and is_map(right), do: merge_usage(left, right)
+  defp merge_usage_value(nil, right), do: right
+  defp merge_usage_value(left, nil), do: left
+  defp merge_usage_value(_left, right), do: right
 
   defp event_kind(event) do
     case event_field(event, :kind) do

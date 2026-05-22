@@ -2354,7 +2354,13 @@ defmodule Jido.AI.Reasoning.ReAct.Strategy do
         Observe.emit(obs_cfg, Observe.llm(:start), measurements, metadata)
 
       :llm_delta ->
-        Observe.emit(obs_cfg, Observe.llm(:delta), measurements, metadata, feature_gate: :llm_deltas)
+        delta_measurements =
+          Map.merge(measurements, %{
+            delta: event_field(data, :delta, ""),
+            chunk_type: event_field(data, :chunk_type, :content)
+          })
+
+        Observe.emit(obs_cfg, Observe.llm(:delta), delta_measurements, metadata, feature_gate: :llm_deltas)
 
       :llm_completed ->
         Observe.emit(obs_cfg, Observe.llm(:complete), measurements, metadata)

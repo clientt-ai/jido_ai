@@ -456,6 +456,9 @@ defmodule Jido.AI.Agent do
         `:stream_receive_timeout_ms` is accepted as a compatibility alias.
       - `:req_http_options` - Per-request Req HTTP options forwarded to ReAct runtime
       - `:llm_opts` - Per-request ReqLLM generation options forwarded to ReAct runtime
+      - `:llm_opts_mode` - `:merge` (default) layers `:llm_opts` onto the agent's
+        compile-time `llm_opts`; `:replace` uses the request `:llm_opts` alone
+      - `:model` - Per-request model (alias or model spec) used for this request only
       - `:timeout` - Timeout for the underlying cast (default: no timeout)
 
       ## Examples
@@ -518,6 +521,9 @@ defmodule Jido.AI.Agent do
         `:stream_receive_timeout_ms` is accepted as a compatibility alias.
       - `:req_http_options` - Per-request Req HTTP options forwarded to ReAct runtime
       - `:llm_opts` - Per-request ReqLLM generation options forwarded to ReAct runtime
+      - `:llm_opts_mode` - `:merge` (default) layers `:llm_opts` onto the agent's
+        compile-time `llm_opts`; `:replace` uses the request `:llm_opts` alone
+      - `:model` - Per-request model (alias or model spec) used for this request only
       - `:timeout` - How long to wait in milliseconds (default: 30_000)
 
       ## Examples

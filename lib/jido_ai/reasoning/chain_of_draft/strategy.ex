@@ -21,7 +21,12 @@ defmodule Jido.AI.Reasoning.ChainOfDraft.Strategy do
 
   @action_specs %{
     @start => %{
-      schema: Zoi.object(%{prompt: Zoi.string(), request_id: Zoi.string() |> Zoi.optional()}),
+      schema:
+        Zoi.object(%{
+          prompt: Zoi.string(),
+          request_id: Zoi.string() |> Zoi.optional(),
+          model: Zoi.any() |> Zoi.optional()
+        }),
       doc: "Start a delegated Chain-of-Draft reasoning session",
       name: "cod.start"
     },

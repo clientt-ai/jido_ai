@@ -160,6 +160,10 @@ defmodule Jido.AI.Request do
     `:stream_receive_timeout_ms` is accepted as a compatibility alias.
   - `:req_http_options` - Per-request Req HTTP options forwarded to ReAct runtime
   - `:llm_opts` - Per-request ReqLLM generation options forwarded to ReAct runtime
+  - `:llm_opts_mode` - ReAct-only. `:merge` (default) layers `:llm_opts` onto the
+    agent's compile-time `llm_opts`; `:replace` uses the request `:llm_opts` alone
+  - `:model` - Per-request model (alias atom, `"provider:model"` string, or any
+    ReqLLM model spec) used for this request only (ReAct and CoT/CoD)
   - `:extra_refs` - Map of additional refs to attach to the user message thread entry
   - `:request_id` - Custom request ID (auto-generated if not provided)
 
@@ -188,6 +192,8 @@ defmodule Jido.AI.Request do
     stream_timeout_ms = Keyword.get(opts, :stream_timeout_ms, Keyword.get(opts, :stream_receive_timeout_ms))
     req_http_options = Keyword.get(opts, :req_http_options, [])
     llm_opts = Keyword.get(opts, :llm_opts, [])
+    llm_opts_mode = Keyword.get(opts, :llm_opts_mode)
+    model = Keyword.get(opts, :model)
     request_id = Keyword.get_lazy(opts, :request_id, &generate_id/0)
 
     # Build payload with request_id for correlation.
@@ -203,6 +209,8 @@ defmodule Jido.AI.Request do
       |> maybe_add_stream_timeout_ms(stream_timeout_ms)
       |> maybe_add_req_http_options(req_http_options)
       |> maybe_add_llm_opts(llm_opts)
+      |> maybe_put_present(:llm_opts_mode, llm_opts_mode)
+      |> maybe_put_present(:model, model)
       |> maybe_add_extra_refs(extra_refs)
 
     signal = Signal.new!(signal_type, payload, source: source)
@@ -577,6 +585,9 @@ defmodule Jido.AI.Request do
   end
 
   defp maybe_add_llm_opts(payload, _), do: payload
+
+  defp maybe_put_present(payload, _key, nil), do: payload
+  defp maybe_put_present(payload, key, value), do: Map.put(payload, key, value)
 
   defp maybe_add_extra_refs(payload, refs) when is_map(refs) and map_size(refs) > 0 do
     Map.put(payload, :extra_refs, refs)

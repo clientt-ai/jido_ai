@@ -189,6 +189,8 @@ defmodule Jido.AI.Reasoning.ReAct.Strategy do
           stream_timeout_ms: Zoi.integer() |> Zoi.optional(),
           req_http_options: Zoi.list(Zoi.any()) |> Zoi.optional(),
           llm_opts: Zoi.any() |> Zoi.optional(),
+          llm_opts_mode: Zoi.any() |> Zoi.optional(),
+          model: Zoi.any() |> Zoi.optional(),
           extra_refs: Zoi.map() |> Zoi.optional()
         }),
       doc: "Start a delegated ReAct conversation with a user query",
@@ -509,7 +511,14 @@ defmodule Jido.AI.Reasoning.ReAct.Strategy do
       @start ->
         state = StratState.get(agent, %{})
         config = state[:config] || %{}
-        provider_opt_keys_by_string = config[:provider_opt_keys_by_string] || %{}
+        run_model = resolve_run_model(params, config)
+
+        provider_opt_keys_by_string =
+          case run_model do
+            {:ok, %{provider_opt_keys_by_string: keys}} -> keys
+            _ -> config[:provider_opt_keys_by_string] || %{}
+          end
+
         run_tool_context = Map.get(params, :tool_context) || %{}
 
         run_req_http_options =
@@ -522,7 +531,7 @@ defmodule Jido.AI.Reasoning.ReAct.Strategy do
         |> set_run_tool_context(run_tool_context)
         |> set_run_req_http_options(run_req_http_options)
         |> set_run_llm_opts(run_llm_opts)
-        |> process_start(params)
+        |> process_start(params, run_model)
 
       @cancel ->
         process_cancel(agent, params)
@@ -569,7 +578,7 @@ defmodule Jido.AI.Reasoning.ReAct.Strategy do
     end
   end
 
-  defp process_start(agent, %{query: query} = params) when is_binary(query) do
+  defp process_start(agent, %{query: query} = params, run_model) when is_binary(query) do
     state = StratState.get(agent, %{})
     config = state[:config] || %{}
     request_id = Map.get(params, :request_id, generate_call_id())
@@ -593,11 +602,12 @@ defmodule Jido.AI.Reasoning.ReAct.Strategy do
       run_llm_opts = Map.get(state, :run_llm_opts, [])
       provider_opt_keys_by_string = config[:provider_opt_keys_by_string] || %{}
       base_llm_opts = normalize_llm_opts(config[:base_llm_opts], provider_opt_keys_by_string)
-      effective_llm_opts = Keyword.merge(base_llm_opts, run_llm_opts)
       state_snapshot = normalize_map_opt(Map.get(agent, :state, %{}))
       state = PendingInput.stop(state)
 
-      with {:ok, effective_tools} <- resolve_request_tools(config, params),
+      with {:ok, run_model} <- run_model,
+           effective_llm_opts = effective_llm_opts(base_llm_opts, run_llm_opts, run_model.llm_opts_mode),
+           {:ok, effective_tools} <- resolve_request_tools(config, params),
            {:ok, request_transformer} <- resolve_request_transformer(config, params),
            {:ok, pending_input_server} <- PendingInput.start(request_id) do
         runtime_config =
@@ -608,7 +618,9 @@ defmodule Jido.AI.Reasoning.ReAct.Strategy do
             stream_receive_timeout_ms: Map.get(params, :stream_receive_timeout_ms),
             stream_timeout_ms: Map.get(params, :stream_timeout_ms),
             request_transformer: request_transformer,
-            pending_input_server: pending_input_server
+            pending_input_server: pending_input_server,
+            model: run_model.model,
+            provider_opt_keys_by_string: run_model.provider_opt_keys_by_string
           )
 
         base_context = strategy_context(state, config)
@@ -666,6 +678,7 @@ defmodule Jido.AI.Reasoning.ReAct.Strategy do
           |> Map.put(:cancel_reason, nil)
           |> Map.put(:checkpoint_token, nil)
           |> Map.put(:run_context, run_context)
+          |> Map.put(:run_model, run_model.override)
           |> ensure_request_trace(request_id)
 
         {put_strategy_state(agent, new_state), directives}
@@ -693,7 +706,52 @@ defmodule Jido.AI.Reasoning.ReAct.Strategy do
     end
   end
 
-  defp process_start(agent, _params), do: {agent, []}
+  defp process_start(agent, _params, _run_model), do: {agent, []}
+
+  # Resolves a request-scoped `:model` the same way the compile-time `:model`
+  # option is resolved, and recomputes the provider option keys for it.
+  # Without a request model the compile-time model and keys are used.
+  defp resolve_run_model(params, config) do
+    with {:ok, llm_opts_mode} <- normalize_llm_opts_mode(Map.get(params, :llm_opts_mode)) do
+      case Map.get(params, :model) do
+        nil ->
+          {:ok,
+           %{
+             model: config[:model],
+             override: nil,
+             provider_opt_keys_by_string: config[:provider_opt_keys_by_string] || %{},
+             llm_opts_mode: llm_opts_mode
+           }}
+
+        raw_model ->
+          try do
+            resolved_model = resolve_model_spec(raw_model)
+
+            {:ok,
+             %{
+               model: resolved_model,
+               override: resolved_model,
+               provider_opt_keys_by_string: provider_opt_keys_by_string(resolved_model),
+               llm_opts_mode: llm_opts_mode
+             }}
+          rescue
+            error in ArgumentError ->
+              {:error, :invalid_model, Exception.message(error)}
+          end
+      end
+    end
+  end
+
+  defp normalize_llm_opts_mode(nil), do: {:ok, :merge}
+  defp normalize_llm_opts_mode(mode) when mode in [:merge, :replace], do: {:ok, mode}
+  defp normalize_llm_opts_mode("merge"), do: {:ok, :merge}
+  defp normalize_llm_opts_mode("replace"), do: {:ok, :replace}
+
+  defp normalize_llm_opts_mode(other),
+    do: {:error, :invalid_llm_opts_mode, "llm_opts_mode must be :merge or :replace, got: #{inspect(other)}"}
+
+  defp effective_llm_opts(_base_llm_opts, run_llm_opts, :replace), do: run_llm_opts
+  defp effective_llm_opts(base_llm_opts, run_llm_opts, :merge), do: Keyword.merge(base_llm_opts, run_llm_opts)
 
   defp process_pending_input_control(agent, %{content: content} = params, kind)
        when is_binary(content) and kind in [:steer, :inject] do
@@ -1443,6 +1501,7 @@ defmodule Jido.AI.Reasoning.ReAct.Strategy do
             |> Map.delete(:run_tool_context)
             |> Map.delete(:run_req_http_options)
             |> Map.delete(:run_llm_opts)
+            |> Map.delete(:run_model)
 
           {agent, failed_state} = maybe_apply_pending_context_op(agent, failed_state)
 
@@ -1671,6 +1730,7 @@ defmodule Jido.AI.Reasoning.ReAct.Strategy do
           |> Map.delete(:run_tool_context)
           |> Map.delete(:run_req_http_options)
           |> Map.delete(:run_llm_opts)
+          |> Map.delete(:run_model)
 
         signal =
           Signal.RequestCompleted.new!(%{
@@ -1696,6 +1756,7 @@ defmodule Jido.AI.Reasoning.ReAct.Strategy do
           |> Map.delete(:run_tool_context)
           |> Map.delete(:run_req_http_options)
           |> Map.delete(:run_llm_opts)
+          |> Map.delete(:run_model)
 
         signal =
           Signal.RequestFailed.new!(%{request_id: request_id, error: error, run_id: request_id})
@@ -1719,6 +1780,7 @@ defmodule Jido.AI.Reasoning.ReAct.Strategy do
           |> Map.delete(:run_tool_context)
           |> Map.delete(:run_req_http_options)
           |> Map.delete(:run_llm_opts)
+          |> Map.delete(:run_model)
 
         signal =
           Signal.RequestFailed.new!(%{request_id: request_id, error: error, run_id: request_id})
@@ -1812,14 +1874,23 @@ defmodule Jido.AI.Reasoning.ReAct.Strategy do
 
   defp normalize_event_map(event) when is_map(event), do: event
 
+  # The model the active run uses: a request-scoped override when one was
+  # given, otherwise the compile-time model.
   defp config_model(state) do
-    state
-    |> Map.get(:config, %{})
-    |> Map.get(:model)
+    case Map.get(state, :run_model) do
+      nil ->
+        state
+        |> Map.get(:config, %{})
+        |> Map.get(:model)
+
+      run_model ->
+        run_model
+    end
   end
 
   defp runtime_config_from_strategy(config, opts) do
-    provider_opt_keys_by_string = config[:provider_opt_keys_by_string] || %{}
+    provider_opt_keys_by_string =
+      Keyword.get(opts, :provider_opt_keys_by_string) || config[:provider_opt_keys_by_string] || %{}
 
     req_http_options =
       opts
@@ -1841,7 +1912,7 @@ defmodule Jido.AI.Reasoning.ReAct.Strategy do
       )
 
     runtime_opts = %{
-      model: config[:model],
+      model: Keyword.get(opts, :model) || config[:model],
       system_prompt: config[:system_prompt],
       tools: tools,
       request_transformer: request_transformer,

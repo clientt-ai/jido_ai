@@ -77,7 +77,12 @@ defmodule Jido.AI.Reasoning.ChainOfThought.Strategy do
 
   @action_specs %{
     @start => %{
-      schema: Zoi.object(%{prompt: Zoi.string(), request_id: Zoi.string() |> Zoi.optional()}),
+      schema:
+        Zoi.object(%{
+          prompt: Zoi.string(),
+          request_id: Zoi.string() |> Zoi.optional(),
+          model: Zoi.any() |> Zoi.optional()
+        }),
       doc: "Start a delegated Chain-of-Thought reasoning session",
       name: "cot.start"
     },
@@ -299,43 +304,80 @@ defmodule Jido.AI.Reasoning.ChainOfThought.Strategy do
 
       {agent, [directive]}
     else
-      worker_start_payload = %{
-        request_id: request_id,
-        run_id: run_id,
-        prompt: prompt,
-        config: worker_config_from_strategy(config),
-        task_supervisor: config[:runtime_task_supervisor],
-        context: %{
-          request_id: request_id,
-          run_id: run_id,
-          agent_id: Map.get(agent, :id),
-          observability: config[:observability] || %{}
-        }
-      }
+      case resolve_run_model(params) do
+        {:ok, run_model} ->
+          start_worker(agent, state, config, prompt, request_id, run_id, run_model)
 
-      {new_state, directives} = ensure_worker_start(state, worker_start_payload)
+        {:error, message} ->
+          directive =
+            Directive.EmitRequestError.new!(%{
+              request_id: request_id,
+              reason: :invalid_model,
+              message: message
+            })
 
-      new_state =
-        new_state
-        |> Map.put(:status, :reasoning)
-        |> Map.put(:prompt, prompt)
-        |> Map.put(:steps, [])
-        |> Map.put(:conclusion, nil)
-        |> Map.put(:raw_response, nil)
-        |> Map.put(:result, nil)
-        |> Map.put(:current_call_id, nil)
-        |> Map.put(:termination_reason, nil)
-        |> Map.put(:streaming_text, "")
-        |> Map.put(:usage, %{})
-        |> Map.put(:started_at, System.monotonic_time(:millisecond))
-        |> Map.put(:active_request_id, request_id)
-        |> ensure_request_trace(request_id)
-
-      {put_strategy_state(agent, new_state), directives}
+          {agent, [directive]}
+      end
     end
   end
 
   defp process_start(agent, _params), do: {agent, []}
+
+  # Resolves a request-scoped `:model` the same way the compile-time `:model`
+  # option is resolved. `nil` means "use the compile-time model".
+  defp resolve_run_model(params) do
+    case Map.get(params, :model) do
+      nil -> {:ok, nil}
+      raw_model -> {:ok, resolve_model_spec(raw_model)}
+    end
+  rescue
+    error in ArgumentError -> {:error, Exception.message(error)}
+  end
+
+  defp start_worker(agent, state, config, prompt, request_id, run_id, run_model) do
+    worker_config =
+      config
+      |> worker_config_from_strategy()
+      |> maybe_override_model(run_model)
+
+    worker_start_payload = %{
+      request_id: request_id,
+      run_id: run_id,
+      prompt: prompt,
+      config: worker_config,
+      task_supervisor: config[:runtime_task_supervisor],
+      context: %{
+        request_id: request_id,
+        run_id: run_id,
+        agent_id: Map.get(agent, :id),
+        observability: config[:observability] || %{}
+      }
+    }
+
+    {new_state, directives} = ensure_worker_start(state, worker_start_payload)
+
+    new_state =
+      new_state
+      |> Map.put(:status, :reasoning)
+      |> Map.put(:prompt, prompt)
+      |> Map.put(:steps, [])
+      |> Map.put(:conclusion, nil)
+      |> Map.put(:raw_response, nil)
+      |> Map.put(:result, nil)
+      |> Map.put(:current_call_id, nil)
+      |> Map.put(:termination_reason, nil)
+      |> Map.put(:streaming_text, "")
+      |> Map.put(:usage, %{})
+      |> Map.put(:started_at, System.monotonic_time(:millisecond))
+      |> Map.put(:active_request_id, request_id)
+      |> Map.put(:run_model, run_model)
+      |> ensure_request_trace(request_id)
+
+    {put_strategy_state(agent, new_state), directives}
+  end
+
+  defp maybe_override_model(worker_config, nil), do: worker_config
+  defp maybe_override_model(worker_config, run_model), do: Map.put(worker_config, :model, run_model)
 
   defp process_request_error(agent, %{request_id: request_id, reason: reason, message: message}) do
     state = StratState.get(agent, %{})
@@ -676,10 +718,18 @@ defmodule Jido.AI.Reasoning.ChainOfThought.Strategy do
   defp infer_error_type(%{code: type}) when is_atom(type), do: type
   defp infer_error_type(_), do: nil
 
+  # The model the active run uses: a request-scoped override when one was
+  # given, otherwise the compile-time model.
   defp config_model(state) do
-    state
-    |> Map.get(:config, %{})
-    |> Map.get(:model)
+    case Map.get(state, :run_model) do
+      nil ->
+        state
+        |> Map.get(:config, %{})
+        |> Map.get(:model)
+
+      run_model ->
+        run_model
+    end
   end
 
   defp normalize_action({inner, _meta}), do: normalize_action(inner)

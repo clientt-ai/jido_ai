@@ -383,6 +383,33 @@ defmodule JidoTest.AI.RequestTest do
       assert signal.data.extra_refs == %{slack_ts: "1234.001", custom_id: "abc"}
     end
 
+    test "create_and_send/3 forwards request-scoped model and llm_opts_mode" do
+      server = start_runtime_server([])
+
+      assert {:ok, _handle} =
+               Request.create_and_send(server, "hi",
+                 signal_type: "ai.test.query",
+                 source: "/ai/test",
+                 model: "openrouter:openai/gpt-4o-mini",
+                 llm_opts_mode: :replace
+               )
+
+      signal = FakeRuntimeServer.last_signal(server)
+      assert signal.data.model == "openrouter:openai/gpt-4o-mini"
+      assert signal.data.llm_opts_mode == :replace
+    end
+
+    test "create_and_send/3 omits model and llm_opts_mode when not given" do
+      server = start_runtime_server([])
+
+      assert {:ok, _handle} =
+               Request.create_and_send(server, "hi", signal_type: "ai.test.query", source: "/ai/test")
+
+      signal = FakeRuntimeServer.last_signal(server)
+      refute Map.has_key?(signal.data, :model)
+      refute Map.has_key?(signal.data, :llm_opts_mode)
+    end
+
     test "await/2 returns successful result for completed request payload" do
       server =
         start_runtime_server(await_result: {:ok, %{status: :completed, result: "The answer is 4"}})

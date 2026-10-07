@@ -26,7 +26,8 @@ defmodule Jido.AI.Integration.PerRequestModelTest do
   defmodule CoDModelAgent do
     use Jido.AI.CoDAgent,
       name: "per_request_model_cod_agent",
-      model: "google:gemini-2.5-flash"
+      model: "google:gemini-2.5-flash",
+      llm_opts: [google_thinking_level: :low, temperature: 0.1]
   end
 
   setup :set_mimic_from_context
@@ -175,6 +176,62 @@ defmodule Jido.AI.Integration.PerRequestModelTest do
       assert {:ok, _} = CoDModelAgent.draft_sync(pid, "Q1", model: @request_model, timeout: 5_000)
       assert_receive {:llm_call, @request_model, _opts}, 1_000
 
+      assert {:ok, _} = CoDModelAgent.draft_sync(pid, "Q2", timeout: 5_000)
+      assert_receive {:llm_call, @compiled_model, _opts}, 1_000
+    end
+
+    test "compile-time llm_opts reach the provider when no request options are given" do
+      pid = start_agent(CoDModelAgent)
+
+      assert {:ok, _} = CoDModelAgent.draft_sync(pid, "Q1", timeout: 5_000)
+      assert_receive {:llm_call, @compiled_model, opts}, 1_000
+      assert Keyword.get(opts, :google_thinking_level) == :low
+      assert Keyword.get(opts, :temperature) == 0.1
+    end
+
+    test "default merge layers request llm_opts (api_key included) onto compile-time llm_opts" do
+      pid = start_agent(CoDModelAgent)
+
+      assert {:ok, _} =
+               CoDModelAgent.draft_sync(pid, "Q1",
+                 model: @request_model,
+                 llm_opts: [api_key: "cod-key", temperature: 0.7],
+                 timeout: 5_000
+               )
+
+      assert_receive {:llm_call, @request_model, opts}, 1_000
+      assert Keyword.get(opts, :api_key) == "cod-key"
+      assert Keyword.get(opts, :temperature) == 0.7
+      assert Keyword.get(opts, :google_thinking_level) == :low
+    end
+
+    test "llm_opts_mode: :replace drops compile-time llm_opts, and the next request reverts" do
+      pid = start_agent(CoDModelAgent)
+
+      assert {:ok, _} =
+               CoDModelAgent.draft_sync(pid, "Q1",
+                 model: @request_model,
+                 llm_opts: [api_key: "cod-key"],
+                 llm_opts_mode: :replace,
+                 timeout: 5_000
+               )
+
+      assert_receive {:llm_call, @request_model, opts}, 1_000
+      assert Keyword.get(opts, :api_key) == "cod-key"
+      refute Keyword.has_key?(opts, :google_thinking_level)
+      refute Keyword.has_key?(opts, :temperature)
+
+      assert {:ok, _} = CoDModelAgent.draft_sync(pid, "Q2", timeout: 5_000)
+      assert_receive {:llm_call, @compiled_model, next_opts}, 1_000
+      assert Keyword.get(next_opts, :google_thinking_level) == :low
+      refute Keyword.has_key?(next_opts, :api_key)
+    end
+
+    test "an invalid llm_opts_mode fails the request instead of crashing the agent" do
+      pid = start_agent(CoDModelAgent)
+
+      assert {:error, _} = CoDModelAgent.draft_sync(pid, "Q1", llm_opts_mode: :bogus, timeout: 5_000)
+      assert Process.alive?(pid)
       assert {:ok, _} = CoDModelAgent.draft_sync(pid, "Q2", timeout: 5_000)
       assert_receive {:llm_call, @compiled_model, _opts}, 1_000
     end

@@ -60,8 +60,14 @@ defmodule Jido.AI.CoDAgent do
 
     ai_plugins = Jido.AI.PluginStack.default_plugins(opts)
 
+    llm_opts =
+      opts
+      |> Keyword.get(:llm_opts, [])
+      |> Jido.AI.Agent.expand_and_eval_literal_option(__CALLER__)
+
     strategy_opts =
       [model: model]
+      |> then(fn o -> if llm_opts == [], do: o, else: Keyword.put(o, :llm_opts, llm_opts) end)
       |> then(fn o ->
         case system_prompt do
           {:resolved, value} -> Keyword.put(o, :system_prompt, value)

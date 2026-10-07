@@ -25,7 +25,9 @@ defmodule Jido.AI.Reasoning.ChainOfDraft.Strategy do
         Zoi.object(%{
           prompt: Zoi.string(),
           request_id: Zoi.string() |> Zoi.optional(),
-          model: Zoi.any() |> Zoi.optional()
+          model: Zoi.any() |> Zoi.optional(),
+          llm_opts: Zoi.any() |> Zoi.optional(),
+          llm_opts_mode: Zoi.any() |> Zoi.optional()
         }),
       doc: "Start a delegated Chain-of-Draft reasoning session",
       name: "cod.start"

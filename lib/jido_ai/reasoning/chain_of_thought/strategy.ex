@@ -81,7 +81,9 @@ defmodule Jido.AI.Reasoning.ChainOfThought.Strategy do
         Zoi.object(%{
           prompt: Zoi.string(),
           request_id: Zoi.string() |> Zoi.optional(),
-          model: Zoi.any() |> Zoi.optional()
+          model: Zoi.any() |> Zoi.optional(),
+          llm_opts: Zoi.any() |> Zoi.optional(),
+          llm_opts_mode: Zoi.any() |> Zoi.optional()
         }),
       doc: "Start a delegated Chain-of-Thought reasoning session",
       name: "cot.start"
@@ -304,15 +306,17 @@ defmodule Jido.AI.Reasoning.ChainOfThought.Strategy do
 
       {agent, [directive]}
     else
-      case resolve_run_model(params) do
-        {:ok, run_model} ->
-          start_worker(agent, state, config, prompt, request_id, run_id, run_model)
-
-        {:error, message} ->
+      with {:ok, run_model} <- resolve_run_model(params),
+           {:ok, llm_opts_mode} <- normalize_llm_opts_mode(Map.get(params, :llm_opts_mode)) do
+        run_llm_opts = params |> Map.get(:llm_opts, []) |> normalize_llm_opts()
+        llm_opts = effective_llm_opts(config[:base_llm_opts] || [], run_llm_opts, llm_opts_mode)
+        start_worker(agent, state, config, prompt, request_id, run_id, run_model, llm_opts)
+      else
+        {:error, reason, message} ->
           directive =
             Directive.EmitRequestError.new!(%{
               request_id: request_id,
-              reason: :invalid_model,
+              reason: reason,
               message: message
             })
 
@@ -331,14 +335,47 @@ defmodule Jido.AI.Reasoning.ChainOfThought.Strategy do
       raw_model -> {:ok, resolve_model_spec(raw_model)}
     end
   rescue
-    error in ArgumentError -> {:error, Exception.message(error)}
+    error in ArgumentError -> {:error, :invalid_model, Exception.message(error)}
   end
 
-  defp start_worker(agent, state, config, prompt, request_id, run_id, run_model) do
+  defp normalize_llm_opts_mode(nil), do: {:ok, :merge}
+  defp normalize_llm_opts_mode(mode) when mode in [:merge, :replace], do: {:ok, mode}
+  defp normalize_llm_opts_mode("merge"), do: {:ok, :merge}
+  defp normalize_llm_opts_mode("replace"), do: {:ok, :replace}
+
+  defp normalize_llm_opts_mode(other),
+    do: {:error, :invalid_llm_opts_mode, "llm_opts_mode must be :merge or :replace, got: #{inspect(other)}"}
+
+  # `:merge` (default) layers the request llm_opts onto the compile-time ones;
+  # `:replace` uses the request llm_opts alone.
+  defp effective_llm_opts(_base_llm_opts, run_llm_opts, :replace), do: run_llm_opts
+  defp effective_llm_opts(base_llm_opts, run_llm_opts, :merge), do: Keyword.merge(base_llm_opts, run_llm_opts)
+
+  # Accepts a keyword list or a map. String keys are mapped to existing atoms;
+  # keys that are not existing atoms are dropped.
+  defp normalize_llm_opts(llm_opts) when is_list(llm_opts) do
+    Enum.flat_map(llm_opts, fn
+      {key, value} when is_atom(key) and not is_nil(key) -> [{key, value}]
+      {key, value} when is_binary(key) -> existing_atom_pair(key, value)
+      _ -> []
+    end)
+  end
+
+  defp normalize_llm_opts(llm_opts) when is_map(llm_opts), do: llm_opts |> Map.to_list() |> normalize_llm_opts()
+  defp normalize_llm_opts(_llm_opts), do: []
+
+  defp existing_atom_pair(key, value) do
+    [{String.to_existing_atom(key), value}]
+  rescue
+    ArgumentError -> []
+  end
+
+  defp start_worker(agent, state, config, prompt, request_id, run_id, run_model, llm_opts) do
     worker_config =
       config
       |> worker_config_from_strategy()
       |> maybe_override_model(run_model)
+      |> Map.put(:llm_opts, llm_opts)
 
     worker_start_payload = %{
       request_id: request_id,
@@ -827,6 +864,7 @@ defmodule Jido.AI.Reasoning.ChainOfThought.Strategy do
           Map.get(agent.state, :system_prompt, Keyword.get(opts, :system_prompt, Machine.default_system_prompt()))
         ),
       model: resolved_model,
+      base_llm_opts: opts |> Keyword.get(:llm_opts, []) |> normalize_llm_opts(),
       request_policy: Map.get(agent.state, :request_policy, Keyword.get(opts, :request_policy, :reject)),
       llm_timeout_ms: Map.get(agent.state, :llm_timeout_ms, Keyword.get(opts, :llm_timeout_ms)),
       runtime_task_supervisor:

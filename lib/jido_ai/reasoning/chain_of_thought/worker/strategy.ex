@@ -505,7 +505,8 @@ defmodule Jido.AI.Reasoning.ChainOfThought.Worker.Strategy do
   end
 
   defp build_llm_opts(config) do
-    []
+    config
+    |> Map.get(:llm_opts, [])
     |> maybe_put_timeout(config.llm_timeout_ms)
   end
 
@@ -523,7 +524,8 @@ defmodule Jido.AI.Reasoning.ChainOfThought.Worker.Strategy do
       model: resolve_model_spec(raw_model),
       system_prompt: fetch_field(config_input, :system_prompt, Machine.default_system_prompt()),
       llm_timeout_ms: fetch_field(config_input, :llm_timeout_ms),
-      capture_deltas?: fetch_field(config_input, :capture_deltas?, true)
+      capture_deltas?: fetch_field(config_input, :capture_deltas?, true),
+      llm_opts: normalize_worker_llm_opts(fetch_field(config_input, :llm_opts, []))
     }
   end
 
@@ -532,9 +534,13 @@ defmodule Jido.AI.Reasoning.ChainOfThought.Worker.Strategy do
       model: resolve_model_spec(@default_model),
       system_prompt: Machine.default_system_prompt(),
       llm_timeout_ms: nil,
-      capture_deltas?: true
+      capture_deltas?: true,
+      llm_opts: []
     }
   end
+
+  defp normalize_worker_llm_opts(llm_opts) when is_list(llm_opts), do: llm_opts
+  defp normalize_worker_llm_opts(_llm_opts), do: []
 
   defp fetch_field(map, key, default \\ nil) when is_map(map) do
     Map.get(map, key, Map.get(map, Atom.to_string(key), default))

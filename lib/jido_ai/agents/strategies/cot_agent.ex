@@ -22,6 +22,7 @@ defmodule Jido.AI.CoTAgent do
   - `:description` - Agent description (default: "CoT agent \#{name}")
   - `:model` - Model alias or direct model spec (default: :fast, resolved via Jido.AI.resolve_model/1)
   - `:system_prompt` - Custom system prompt for CoT reasoning
+  - `:llm_opts` - Additional ReqLLM generation options for every request
   - `:skills` - Additional skills to attach to the agent (TaskSupervisorSkill is auto-included)
 
   ## Generated Functions
@@ -125,8 +126,14 @@ defmodule Jido.AI.CoTAgent do
 
     ai_plugins = Jido.AI.PluginStack.default_plugins(opts)
 
+    llm_opts =
+      opts
+      |> Keyword.get(:llm_opts, [])
+      |> Jido.AI.Agent.expand_and_eval_literal_option(__CALLER__)
+
     strategy_opts =
       [model: model]
+      |> then(fn o -> if llm_opts == [], do: o, else: Keyword.put(o, :llm_opts, llm_opts) end)
       |> then(fn o ->
         case system_prompt do
           :absent -> o

@@ -62,6 +62,12 @@ defmodule Jido.AI.Reasoning.ReAct.StrategyTest do
     )
   end
 
+  def forward_cache_telemetry(_event, measurements, metadata, test_pid) do
+    if is_binary(metadata[:request_id]) and String.starts_with?(metadata.request_id, "req_cache_") do
+      send(test_pid, {:llm_complete, metadata.request_id, measurements})
+    end
+  end
+
   defp runtime_event(kind, request_id, seq, data) do
     %{
       id: "evt_#{seq}",
@@ -733,6 +739,54 @@ defmodule Jido.AI.Reasoning.ReAct.StrategyTest do
       assert state.checkpoint_token == "tok_1"
       assert state.react_worker_status == :ready
       assert state.pending_input_server == nil
+    end
+
+    test "llm_completed telemetry carries prompt-cache token counts" do
+      test_pid = self()
+      handler_id = "react-cache-usage-#{System.unique_integer([:positive])}"
+
+      :ok =
+        :telemetry.attach(
+          handler_id,
+          [:jido, :ai, :llm, :complete],
+          &__MODULE__.forward_cache_telemetry/4,
+          test_pid
+        )
+
+      on_exit(fn -> :telemetry.detach(handler_id) end)
+
+      cases = [
+        {"req_cache_reqllm", %{input_tokens: 100, output_tokens: 5, cached_tokens: 80, cache_creation_tokens: 10},
+         {80, 10}},
+        {"req_cache_legacy",
+         %{input_tokens: 100, output_tokens: 5, cache_read_input_tokens: 70, cache_creation_input_tokens: 20},
+         {70, 20}},
+        {"req_cache_absent", %{input_tokens: 100, output_tokens: 5}, {0, 0}},
+        {"req_cache_nil_usage", nil, {0, 0}}
+      ]
+
+      for {request_id, usage, {expected_read, expected_write}} <- cases do
+        agent = create_agent(tools: [TestCalculator])
+
+        {agent, [_spawn]} =
+          ReAct.cmd(agent, [instruction(ReAct.start_action(), %{query: "q", request_id: request_id})], %{})
+
+        event =
+          runtime_event(:llm_completed, request_id, 2, %{
+            turn_type: :final_answer,
+            text: "done",
+            thinking_content: nil,
+            tool_calls: [],
+            usage: usage
+          })
+
+        ReAct.cmd(agent, [instruction(:ai_react_worker_event, %{request_id: request_id, event: event})], %{})
+
+        assert_receive {:llm_complete, ^request_id, measurements}
+        assert measurements.cached_tokens == expected_read
+        assert measurements.cache_creation_tokens == expected_write
+        assert measurements.input_tokens == if(usage, do: 100, else: 0)
+      end
     end
 
     test "completed request history is reused for the next turn" do

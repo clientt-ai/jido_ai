@@ -2404,6 +2404,8 @@ defmodule Jido.AI.Reasoning.ReAct.Strategy do
       input_tokens: Map.get(usage, :input_tokens, 0),
       output_tokens: Map.get(usage, :output_tokens, 0),
       total_tokens: Map.get(usage, :total_tokens, Map.get(usage, :input_tokens, 0) + Map.get(usage, :output_tokens, 0)),
+      cached_tokens: usage_count(usage, [:cached_tokens, :cache_read_input_tokens]),
+      cache_creation_tokens: usage_count(usage, [:cache_creation_tokens, :cache_creation_input_tokens]),
       retry_count: max(event_field(data, :attempts, 1) - 1, 0),
       queue_ms: 0
     }
@@ -2465,6 +2467,19 @@ defmodule Jido.AI.Reasoning.ReAct.Strategy do
   defp telemetry_operation(:tool_started), do: :tool_execute
   defp telemetry_operation(:tool_completed), do: :tool_execute
   defp telemetry_operation(_kind), do: :generate_text
+
+  # Prompt-cache token counts: req_llm's normalized keys first, then the legacy
+  # Anthropic names `normalize_usage_key/1` maps to. Absent or invalid -> 0.
+  defp usage_count(usage, keys) when is_map(usage) do
+    Enum.find_value(keys, 0, fn key ->
+      case Map.get(usage, key) do
+        n when is_integer(n) and n >= 0 -> n
+        _ -> nil
+      end
+    end)
+  end
+
+  defp usage_count(_usage, _keys), do: 0
 
   defp telemetry_termination_reason(:request_completed, data), do: event_field(data, :termination_reason, :complete)
   defp telemetry_termination_reason(:request_failed, _data), do: :error
